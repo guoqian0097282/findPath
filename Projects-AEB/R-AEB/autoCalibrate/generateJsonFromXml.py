@@ -15,11 +15,11 @@ import numpy as np
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent
-DEFAULT_FRONT_XML = SCRIPT_DIR.parents[1] / "M83" /"front_3d_map.xml"
-DEFAULT_REAR_XML = SCRIPT_DIR.parents[1] / "M83" / "rear_3d_map.xml"
-DEFAULT_INTRINSICS_XML = SCRIPT_DIR.parent / "cameraInterParams.xml"
-DEFAULT_FRONT_IMAGES = SCRIPT_DIR.parents[1] / "M83" / "front"
-DEFAULT_REAR_IMAGES = SCRIPT_DIR.parents[1] / "M83" / "rear"
+DEFAULT_FRONT_XML = SCRIPT_DIR.parents[1] / "1126NewCar" /"front_3d_map.xml"
+DEFAULT_REAR_XML = SCRIPT_DIR.parents[1] / "1126NewCar" / "rear_3d_map.xml"
+DEFAULT_INTRINSICS_XML = SCRIPT_DIR.parents[1] / "1126NewCar" /"cameraInterParams.xml"
+DEFAULT_FRONT_IMAGES = SCRIPT_DIR.parents[1] / "1126NewCar" / "front"
+DEFAULT_REAR_IMAGES = SCRIPT_DIR.parents[1] / "1126NewCar" / "rear"
 SCALE_1 = 1.0
 SCALE_2 = 0.75 * SCALE_1
 OUT_WIDTH = 960
