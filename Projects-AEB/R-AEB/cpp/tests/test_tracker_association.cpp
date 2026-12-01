@@ -4,8 +4,8 @@
 
 namespace {
 
-cv::Mat make_detection(float x, float y, float score, float length, float width) {
-    return (cv::Mat_<float>(1, 9) << x, y, 0.8f, length, width, 1.6f, score, 1.0f, 0.0f);
+cv::Mat make_detection(float x, float y, float score, float length, float width, float angle = 0.0f) {
+    return (cv::Mat_<float>(1, 9) << x, y, 0.8f, length, width, 1.6f, score, 1.0f, angle);
 }
 
 TEST(CuboidTrackerAssociationTest, RejectsLowConfidenceDetectionBeyondInnovationLimit) {
@@ -47,6 +47,29 @@ TEST(CuboidTrackerAssociationTest, OmitsCarPredictionsButKeepsBicyclePredictions
     ASSERT_EQ(tracked_cuboids.rows, 1);
     EXPECT_EQ(tracked_cuboids.at<float>(0, 7), 1.0f);
     EXPECT_EQ(track_info.at<int>(0, 3), -1);
+}
+
+TEST(CuboidTrackerAssociationTest, SmoothsAnglesAcrossWrapBoundary) {
+    cuboid_tracker_impl::CuboidTracker tracker;
+    constexpr float first_angle = 3.0f;
+    constexpr float second_angle = -3.0f;
+
+    tracker.update_and_estimate(1000, make_detection(4.0f, 0.0f, 0.8f, 3.8f, 1.8f, first_angle));
+    auto result = tracker.update_and_estimate(
+        1067,
+        make_detection(4.0f, 0.0f, 0.8f, 3.8f, 1.8f, second_angle)
+    );
+
+    const cv::Mat& tracked_cuboids_raw = std::get<1>(result);
+    const cv::Mat& tracked_cuboids = std::get<2>(result);
+    ASSERT_EQ(tracked_cuboids.rows, 1);
+    EXPECT_FLOAT_EQ(tracked_cuboids_raw.at<float>(0, 8), second_angle);
+    EXPECT_GT(std::abs(tracked_cuboids.at<float>(0, 8)), 3.0f);
+    EXPECT_NEAR(
+        tracked_cuboids.at<float>(0, 8),
+        first_angle + 0.30f * std::atan2(std::sin(second_angle - first_angle), std::cos(second_angle - first_angle)),
+        1e-4f
+    );
 }
 
 }  // namespace
