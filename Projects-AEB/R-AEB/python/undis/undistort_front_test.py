@@ -775,35 +775,35 @@ if __name__ == "__main__":
 
     u, v = load_map_uv(bin_path, cyl_size[0], cyl_size[1])
 
-    # import glob
-    # import os
-    # # 方法1：使用 glob 匹配
-    # image_folder = "/home/gq/guoqian/Projects-AEB/M310/image/"
-    # image_paths = glob.glob(os.path.join(image_folder, "*.jpg"))
+    import glob
+    import os
+    # 方法1：使用 glob 匹配
+    image_folder = "/home/gq/guoqian/Projects-AEB/M310/image/"
+    image_paths = glob.glob(os.path.join(image_folder, "*.jpg"))
 
-    # # 读取所有图片
-    # images = []
-    # for path in image_paths:
-    #     fish = cv2.imread(path, cv2.IMREAD_COLOR)
-    #     fish = cv2.resize(
-    #         fish,
-    #         (int(1280 // SCALE_1), int(960 // SCALE_1)),
-    #         interpolation=cv2.INTER_LINEAR,
-    #         )
+    # 读取所有图片
+    images = []
+    for path in image_paths:
+        fish = cv2.imread(path, cv2.IMREAD_COLOR)
+        fish = cv2.resize(
+            fish,
+            (int(1280 // SCALE_1), int(960 // SCALE_1)),
+            interpolation=cv2.INTER_LINEAR,
+            )
 
-    #     remap, valid = apply_map(fish, u, v)
-    #     cv2.imwrite(f"./outF/{os.path.basename(path)}", remap)
+        remap, valid = apply_map(fish, u, v)
+        cv2.imwrite(f"./outF/{os.path.basename(path)}", remap)
 
 
-    img_path = "1113.png"
-    img_full_path = f"/home/gq/guoqian/Projects-AEB/Z121/{img_path}"
-    fish = cv2.imread(img_full_path, cv2.IMREAD_COLOR)
-    fish = cv2.resize(
-        fish,
-        (int(1280 // SCALE_1), int(960 // SCALE_1)),
-        interpolation=cv2.INTER_LINEAR,
-    )
+    # img_path = "1113.png"
+    # img_full_path = f"/home/gq/guoqian/Projects-AEB/Z121/{img_path}"
+    # fish = cv2.imread(img_full_path, cv2.IMREAD_COLOR)
+    # fish = cv2.resize(
+    #     fish,
+    #     (int(1280 // SCALE_1), int(960 // SCALE_1)),
+    #     interpolation=cv2.INTER_LINEAR,
+    # )
 
-    remap, valid = apply_map(fish, u, v)
-    cv2.imwrite(f"./out/{img_path}", remap)
+    # remap, valid = apply_map(fish, u, v)
+    # cv2.imwrite(f"./out/{img_path}", remap)
 
