@@ -26,7 +26,10 @@ static constexpr int TRACK_NEW = 0;
 static constexpr int TRACK_TRACKED = 1;
 static constexpr int TRACK_LOST = 2;
 static constexpr int TRACK_REMOVED = 3;
+static constexpr int kBicycleClassId = 1;
 static constexpr int kCarClassId = 2;
+static constexpr double kAssociationAngleGateRad = 1.0;
+static constexpr double kMinVehicleSizeRatio = 0.5;
 
 static constexpr int MOTION_UNKNOWN = 0;
 static constexpr int MOTION_STATIC = 1;
@@ -269,7 +272,7 @@ private:
     double vel_meas_innov_for_max_ = 1.2;
     double output_vel_alpha_ = 0.25;
     double output_vel_alpha_lost_ = 0.10;
-    double output_vel_alpha_reacquire_ = 0.12;
+    double output_vel_alpha_reacquire_ = 0.08;
 
     double pos_comp_sec_ = 0.06;
     double pos_comp_min_speed_ = 0.15;
@@ -926,6 +929,19 @@ inline cv::Mat CuboidTracker::build_cost(
 
         for (const int j : it_bin->second) {
             const cv::Vec<float, 9>& det = det_rows[static_cast<size_t>(j)];
+
+            const double angle_delta = std::atan2(
+                std::sin(static_cast<double>(det[8]) - trk->cuboid[8]),
+                std::cos(static_cast<double>(det[8]) - trk->cuboid[8])
+            );
+            if (std::abs(angle_delta) >= kAssociationAngleGateRad) {
+                continue;
+            }
+            if ((tcls == kBicycleClassId || tcls == kCarClassId) &&
+                (det[3] < kMinVehicleSizeRatio * trk->cuboid[3] ||
+                 det[4] < kMinVehicleSizeRatio * trk->cuboid[4])) {
+                continue;
+            }
 
             const double dcx = det[0];
             const double dcy = det[1];

@@ -4,8 +4,16 @@
 
 namespace {
 
-cv::Mat make_detection(float x, float y, float score, float length, float width, float angle = 0.0f) {
-    return (cv::Mat_<float>(1, 9) << x, y, 0.8f, length, width, 1.6f, score, 1.0f, angle);
+cv::Mat make_detection(
+    float x,
+    float y,
+    float score,
+    float length,
+    float width,
+    float angle = 0.0f,
+    float class_id = 1.0f
+) {
+    return (cv::Mat_<float>(1, 9) << x, y, 0.8f, length, width, 1.6f, score, class_id, angle);
 }
 
 TEST(CuboidTrackerAssociationTest, RejectsLowConfidenceDetectionBeyondInnovationLimit) {
@@ -70,6 +78,55 @@ TEST(CuboidTrackerAssociationTest, SmoothsAnglesAcrossWrapBoundary) {
         first_angle + 0.30f * std::atan2(std::sin(second_angle - first_angle), std::cos(second_angle - first_angle)),
         1e-4f
     );
+}
+
+TEST(CuboidTrackerAssociationTest, RejectsAssociationWhenAngleChangesByAtLeastOneRadian) {
+    cuboid_tracker_impl::CuboidTracker tracker;
+    constexpr float first_angle = 2.08217f;
+    constexpr float changed_angle = 0.386191f;
+
+    tracker.update_and_estimate(1000, make_detection(4.0f, 0.0f, 0.8f, 3.8f, 1.8f, first_angle, 2.0f));
+    auto second = tracker.update_and_estimate(
+        1067,
+        make_detection(4.0f, 0.0f, 0.8f, 3.8f, 1.8f, first_angle, 2.0f)
+    );
+    const cv::Mat& second_track_info = std::get<0>(second);
+    ASSERT_EQ(second_track_info.rows, 1);
+    const int original_track_id = second_track_info.at<int>(0, 0);
+
+    auto third = tracker.update_and_estimate(
+        1134,
+        make_detection(4.0f, 0.0f, 0.8f, 3.8f, 1.8f, changed_angle, 2.0f)
+    );
+    const cv::Mat& third_track_info = std::get<0>(third);
+    ASSERT_EQ(third_track_info.rows, 1);
+    EXPECT_NE(third_track_info.at<int>(0, 0), original_track_id);
+    EXPECT_EQ(third_track_info.at<int>(0, 1), cuboid_tracker_impl::TRACK_NEW);
+    EXPECT_GE(third_track_info.at<int>(0, 3), 0);
+}
+
+TEST(CuboidTrackerAssociationTest, RejectsVehicleAssociationWhenLengthOrWidthFallsBelowHalf) {
+    for (const float class_id : {1.0f, 2.0f}) {
+        cuboid_tracker_impl::CuboidTracker tracker;
+        tracker.update_and_estimate(1000, make_detection(4.0f, 0.0f, 0.8f, 3.8f, 1.8f, 0.0f, class_id));
+        auto second = tracker.update_and_estimate(
+            1067,
+            make_detection(4.0f, 0.0f, 0.8f, 3.8f, 1.8f, 0.0f, class_id)
+        );
+        const cv::Mat& second_track_info = std::get<0>(second);
+        ASSERT_EQ(second_track_info.rows, 1);
+        const int original_track_id = second_track_info.at<int>(0, 0);
+
+        auto third = tracker.update_and_estimate(
+            1134,
+            make_detection(4.0f, 0.0f, 0.8f, 1.8f, 0.8f, 0.0f, class_id)
+        );
+        const cv::Mat& third_track_info = std::get<0>(third);
+        ASSERT_EQ(third_track_info.rows, 1);
+        EXPECT_NE(third_track_info.at<int>(0, 0), original_track_id);
+        EXPECT_EQ(third_track_info.at<int>(0, 1), cuboid_tracker_impl::TRACK_NEW);
+        EXPECT_GE(third_track_info.at<int>(0, 3), 0);
+    }
 }
 
 }  // namespace
