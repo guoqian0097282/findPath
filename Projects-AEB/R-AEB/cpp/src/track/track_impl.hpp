@@ -937,7 +937,7 @@ inline cv::Mat CuboidTracker::build_cost(
             if (std::abs(angle_delta) >= kAssociationAngleGateRad) {
                 continue;
             }
-            if ((tcls == kBicycleClassId || tcls == kCarClassId) &&
+            if ((tcls == kBicycleClassId || tcls == kCarClassId) && (det[6] < track_high_thresh_)&&
                 (det[3] < kMinVehicleSizeRatio * trk->cuboid[3] ||
                  det[4] < kMinVehicleSizeRatio * trk->cuboid[4])) {
                 continue;
