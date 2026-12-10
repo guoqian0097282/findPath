@@ -930,18 +930,18 @@ inline cv::Mat CuboidTracker::build_cost(
         for (const int j : it_bin->second) {
             const cv::Vec<float, 9>& det = det_rows[static_cast<size_t>(j)];
 
-            const double angle_delta = std::atan2(
-                std::sin(static_cast<double>(det[8]) - trk->cuboid[8]),
-                std::cos(static_cast<double>(det[8]) - trk->cuboid[8])
-            );
-            if (std::abs(angle_delta) >= kAssociationAngleGateRad) {
-                continue;
-            }
-            if ((tcls == kBicycleClassId || tcls == kCarClassId) && (det[6] < track_high_thresh_)&&
-                (det[3] < kMinVehicleSizeRatio * trk->cuboid[3] ||
-                 det[4] < kMinVehicleSizeRatio * trk->cuboid[4])) {
-                continue;
-            }
+            // const double angle_delta = std::atan2(
+            //     std::sin(static_cast<double>(det[8]) - trk->cuboid[8]),
+            //     std::cos(static_cast<double>(det[8]) - trk->cuboid[8])
+            // );
+            // if (std::abs(angle_delta) >= kAssociationAngleGateRad) {
+            //     continue;
+            // }
+            // if ((tcls == kBicycleClassId || tcls == kCarClassId) && (det[6] < track_high_thresh_)&&
+            //     (det[3] < kMinVehicleSizeRatio * trk->cuboid[3] ||
+            //      det[4] < kMinVehicleSizeRatio * trk->cuboid[4])) {
+            //     continue;
+            // }
 
             const double dcx = det[0];
             const double dcy = det[1];
