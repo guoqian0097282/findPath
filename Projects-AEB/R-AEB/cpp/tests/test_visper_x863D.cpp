@@ -43,8 +43,8 @@ static const std::string kConfigPath = "/home/gq/guoqian/Projects-AEB/M310/confi
 static const std::string kModelPath = "/home/gq/guoqian/Projects-AEB/R-AEB/assets/RAEB/TI_lyl.onnx";
 
 // 修改为文件夹路径
-static const fs::path k3dImageDir = "/home/gq/guoqian/Projects-AEB/test/bicycle_image/";    //R-AEB/python/undis/out";
-static const fs::path k3dDetectionDir = "/home/gq/guoqian/Projects-AEB/3Dmodle/out_onnx/";
+static const fs::path k3dImageDir = "/home/gq/guoqian/Projects-AEB/test/1119/errorBicycle/ori";    //R-AEB/python/undis/out";
+static const fs::path k3dDetectionDir = "/home/gq/guoqian/Projects-AEB/test/1119/errorBicycle/3d";
 static const fs::path k3dOutputDir = "./vis/";
 
 static const std::string kVis3dImagePrefix = "raeb_vis_3d_";
@@ -766,7 +766,7 @@ static int batch_process_3d_cases()
         1,      // stable_frames
         30,     // max_missed
         8.0f,   // vel_clip_mps
-        1.2f,   // max_innovation_m
+        3.2f,   // max_innovation_m
         0.18f,  // vel_meas_blend
         0.45f,  // vel_meas_blend_max
         1.2f,   // vel_meas_innov_for_max

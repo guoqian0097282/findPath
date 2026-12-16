@@ -951,7 +951,7 @@ inline cv::Mat CuboidTracker::build_cost(
                 continue;
             }
             // Avoid binding weak detections that would be clipped by update_track.
-            if (timestamp.has_value() && det[6] < track_high_thresh_ && dist > max_innovation_m_) {
+            if (timestamp.has_value() && det[6] < track_high_thresh_ && dist > std::min(max_innovation_m_,2.0)) {
                 continue;
             }
 
