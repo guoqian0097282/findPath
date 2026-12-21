@@ -81,3 +81,6 @@ cd /opt_disk3/rd234421/Projects-SGS/R-AEB/lyl_cpp
 
   cp -a include/VisPer.h include/VisPer_c.h \
     /opt_disk3/rd234421/Projects-SGS/AEB_Algorithm/R-AEB/VisPer_ti/
+
+
+cmake --build cmake-build-release-x86     --target TEST_visper_x863D     --parallel 8

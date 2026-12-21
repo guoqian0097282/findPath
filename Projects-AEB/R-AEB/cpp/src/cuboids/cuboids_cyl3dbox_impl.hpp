@@ -903,8 +903,14 @@ public:
 
             // Reject clipped or geometrically unusable 3D boxes before any
             // prior-height fallback can turn a bad keypoint into a fake object.
+            // 底部 4 点（接地点）必须完整落在画面内；顶部 4 点允许被画面上沿裁切
+            // （近距大目标，如 85/86 帧的自行车），此时高度由 y=0 处的射线估计并用
+            // 类别先验做上下限约束；底部不完整或无法落地的目标仍然直接丢弃。
             constexpr double kBorderMargin = 8.0;
-            bool points_layout_valid = true;
+            constexpr double kMinClippedFootprintM = 0.05;
+            bool bottom_layout_valid = true;
+            bool top_layout_valid = true;
+            bool top_clipped = false;
             std::array<cv::Vec2d, 8> uv_points;
             for (int k = 0; k < 8; ++k) {
                 uv_points[k] = read_uv(k);
@@ -912,25 +918,37 @@ public:
                 const double v = uv_points[k][1];
                 if (!std::isfinite(u) || !std::isfinite(v) ||
                     u < kBorderMargin ||
-                    u >= image_width_ - kBorderMargin ||
-                    v < kBorderMargin) {
-                    points_layout_valid = false;
+                    u >= image_width_ - kBorderMargin) {
+                    bottom_layout_valid = false;
                     break;
+                }
+                if (k < 4) {
+                    // 底部（接地点）贴边 / 裁切 → 无法可靠落地，直接丢弃
+                    if (v < kBorderMargin) {
+                        bottom_layout_valid = false;
+                        break;
+                    }
+                } else if (v < kBorderMargin) {
+                    // 顶部被画面上边界裁切：允许，但后续高度不再信任该点
+                    top_clipped = true;
                 }
             }
 
-            if (points_layout_valid) {
+            if (bottom_layout_valid) {
                 for (int k = 0; k < 4; ++k) {
                     const double bottom_v = uv_points[k][1];
                     const double top_v = uv_points[k + 4][1];
+                    if (top_clipped && top_v < kBorderMargin) {
+                        continue;  // 裁切点已贴到画面上沿，无法判断上下关系
+                    }
                     if (top_v >= bottom_v - 8.0) {
-                        points_layout_valid = false;
+                        top_layout_valid = false;
                         break;
                     }
                 }
             }
 
-            if (!points_layout_valid) {
+            if (!bottom_layout_valid || !top_layout_valid) {
                 continue;
             }
 
@@ -943,7 +961,9 @@ public:
                 valid = intersect_uv_with_z(uv[0], uv[1], z_world, bottom[k]);
             }
             if (!valid) {
-                if (!pseudo_cuboid.empty()) {
+                // 顶部被裁切的目标必须能落到地面，否则直接丢弃：避免 pseudo 2D
+                // 估计把“水平线以上”的碎片检测放大成远距离假目标（位置偏差）。
+                if (!top_clipped && !pseudo_cuboid.empty()) {
                     pseudo_cuboid.row(0).copyTo(cuboids.row(i));
                 }
                 continue;
@@ -982,20 +1002,42 @@ public:
                 heights.push_back(height);
             }
 
-            if (!valid || heights.size() != 4) {
-                if (!pseudo_cuboid.empty()) {
-                    pseudo_cuboid.row(0).copyTo(cuboids.row(i));
+            if (!valid || !(top_clipped ? !heights.empty() : (heights.size() == 4))) {
+                if (top_clipped) {
+                    // 顶部全部裁切 / 测高失败：退回类别先验高度，位置仍由底部接地给出
+                    if (!std::isfinite(prior_h) || prior_h <= 1e-4) {
+                        continue;
+                    }
+                    heights.assign(4, prior_h);
+                } else {
+                    if (!pseudo_cuboid.empty()) {
+                        pseudo_cuboid.row(0).copyTo(cuboids.row(i));
+                    }
+                    continue;
                 }
-                continue;
             }
 
             std::sort(heights.begin(), heights.end());
-            double height = 0.5 * (heights[1] + heights[2]);
+            const int height_count = static_cast<int>(heights.size());
+            double height = (height_count >= 2)
+                ? 0.5 * (heights[(height_count - 1) / 2] + heights[height_count / 2])
+                : heights[0];
             if (!std::isfinite(height) || height <= 1e-4) {
-                if (!pseudo_cuboid.empty()) {
-                    pseudo_cuboid.row(0).copyTo(cuboids.row(i));
+                if (top_clipped && std::isfinite(prior_h) && prior_h > 1e-4) {
+                    height = prior_h;
+                } else {
+                    if (!top_clipped && !pseudo_cuboid.empty()) {
+                        pseudo_cuboid.row(0).copyTo(cuboids.row(i));
+                    }
+                    continue;
                 }
-                continue;
+            }
+            if (top_clipped && std::isfinite(prior_h) && prior_h > 1e-4) {
+                // 顶部被裁切时，v=0 处的射线只是真实高度的一个下界，
+                // 用类别先验收紧上下限，避免远距离裁切目标被放成巨大盒体。
+                const double min_h = 0.5 * prior_h;
+                const double max_h = 2.0 * prior_h;
+                height = std::min(std::max(height, min_h), max_h);
             }
 
             // 所有障碍物均采用动态宽度：由前后两条底边的实测距离
@@ -1013,9 +1055,15 @@ public:
             if (!std::isfinite(dynamic_width) ||
                 !std::isfinite(dynamic_length) ||
                 dynamic_width <= 1e-4 || dynamic_length <= 1e-4) {
-                if (!pseudo_cuboid.empty()) {
+                if (!top_clipped && !pseudo_cuboid.empty()) {
                     pseudo_cuboid.row(0).copyTo(cuboids.row(i));
                 }
+                continue;
+            }
+            if (top_clipped &&
+                (dynamic_width < kMinClippedFootprintM ||
+                 dynamic_length < kMinClippedFootprintM)) {
+                // 顶部裁切 + 底面几乎退化：可靠性不足，直接丢弃
                 continue;
             }
 
@@ -1074,7 +1122,8 @@ public:
                 pseudo_cuboid.at<float>(0, 3) > 0.0f &&
                 pseudo_cuboid.at<float>(0, 4) > 0.0f &&
                 pseudo_cuboid.at<float>(0, 5) > 0.0f;
-            if (pseudo_valid && direct_valid) {
+            // 顶部被裁切时 pseudo 2D 估计的 bbox 也被裁切，偏差更大，不再参与融合
+            if (!top_clipped && pseudo_valid && direct_valid) {
                 const double center_error = std::hypot(
                     cuboids.at<float>(i, 0) - pseudo_cuboid.at<float>(0, 0),
                     cuboids.at<float>(i, 1) - pseudo_cuboid.at<float>(0, 1));

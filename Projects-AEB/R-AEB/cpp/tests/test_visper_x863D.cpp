@@ -43,8 +43,8 @@ static const std::string kConfigPath = "/home/gq/guoqian/Projects-AEB/M310/confi
 static const std::string kModelPath = "/home/gq/guoqian/Projects-AEB/R-AEB/assets/RAEB/TI_lyl.onnx";
 
 // 修改为文件夹路径
-static const fs::path k3dImageDir = "/home/gq/guoqian/Projects-AEB/test/1119/errorBicycle/ori";    //R-AEB/python/undis/out";
-static const fs::path k3dDetectionDir = "/home/gq/guoqian/Projects-AEB/test/1119/errorBicycle/3d";
+static const fs::path k3dImageDir = "/home/gq/guoqian/Projects-AEB/test/20261216/6/ori";    //R-AEB/python/undis/out";
+static const fs::path k3dDetectionDir = "/home/gq/guoqian/Projects-AEB/test/20261216/6/3d";
 static const fs::path k3dOutputDir = "./vis/";
 
 static const std::string kVis3dImagePrefix = "raeb_vis_3d_";

@@ -80,7 +80,7 @@ if __name__ == "__main__":
     
     # 方式2：提取所有帧
     h264_to_jpg_opencv(
-        video_path="/home/gq/guoqian/Projects-AEB/test/1120/6/AEB_20261120_091629.h264",
-        output_dir="/home/gq/guoqian/Projects-AEB/test/1120/6/ori/",
+        video_path="/home/gq/guoqian/Projects-AEB/test/20261216/7/AEB_20261216_090921.h264",
+        output_dir="/home/gq/guoqian/Projects-AEB/test/20261216/7/ori/",
         extract_interval=1
     )
