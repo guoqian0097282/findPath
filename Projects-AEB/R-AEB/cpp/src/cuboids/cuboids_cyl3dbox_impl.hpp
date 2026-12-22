@@ -1892,7 +1892,9 @@ public:
                                    const std::unordered_map<int, cv::Scalar>* class_colors = nullptr,
                                    std::vector<cv::Rect>* label_rects = nullptr,
                                    bool draw_wireframe = true,
-                                   bool draw_text = true) const {
+                                   bool draw_text = true,
+                                   const std::vector<cv::Rect>* wireframe_avoid = nullptr,
+                                   std::vector<cv::Rect>* wireframe_out = nullptr) const {
         CV_Assert(samples_per_edge >= 1);
         const int H = img.rows;
         const int W = img.cols;
@@ -2001,6 +2003,9 @@ public:
             return out;
         };
 
+        // 记录本次线框在图像中的 2D 包围盒（供文字框避让使用）
+        int wf_x0 = W, wf_y0 = H, wf_x1 = -1, wf_y1 = -1;
+
         auto draw_segment_world = [&](const cv::Vec3d& P0, const cv::Vec3d& P1) {
             std::vector<cv::Point> seg;
             seg.reserve(samples_per_edge + 1);
@@ -2045,6 +2050,10 @@ public:
                     seg.clear();
                 }
                 seg.push_back(pt);
+                wf_x0 = std::min(wf_x0, pt.x);
+                wf_y0 = std::min(wf_y0, pt.y);
+                wf_x1 = std::max(wf_x1, pt.x);
+                wf_y1 = std::max(wf_y1, pt.y);
                 prev_valid = true;
             }
 
@@ -2109,6 +2118,15 @@ public:
                     cv::circle(img, pb0, 3, color, -1, cv::LINE_AA);
                 }
             }
+
+            if (wireframe_out && wf_x1 >= wf_x0 && wf_y1 >= wf_y0) {
+                const int m = thickness + 3;   // 外扩一点，避免文字贴着线框
+                const int rx0 = std::max(0, wf_x0 - m);
+                const int ry0 = std::max(0, wf_y0 - m);
+                const int rx1 = std::min(W - 1, wf_x1 + m);
+                const int ry1 = std::min(H - 1, wf_y1 + m);
+                wireframe_out->emplace_back(rx0, ry0, rx1 - rx0 + 1, ry1 - ry0 + 1);
+            }
         }
 
         if (!draw_text) {
@@ -2124,7 +2142,47 @@ public:
                 double u = cu_ + f_ * phi_unw;
                 double v = prb.v;
 
-                if (0.0 <= u && u < W && 0.0 <= v && v < H) {
+                bool anchor_ok = (0.0 <= u && u < W && 0.0 <= v && v < H);
+                if (!anchor_ok) {
+                    // 近距大目标的底面中心可能落到画面外（例如在画面下方），
+                    // 这时沿 12 条边采样，用“画面内可见部分的包围盒”重新取锚点，
+                    // 避免出现“有检测框却完全没有文字”。
+                    int bx0 = W, by0 = H, bx1 = -1, by1 = -1;
+                    const std::array<std::pair<int, int>, 12> fb_edges = {
+                        {
+                            {0, 1}, {1, 2}, {2, 3}, {3, 0},
+                            {4, 5}, {5, 6}, {6, 7}, {7, 4},
+                            {0, 4}, {1, 5}, {2, 6}, {3, 7}
+                        }
+                    };
+                    for (const auto& e : fb_edges) {
+                        for (int k = 0; k <= samples_per_edge; ++k) {
+                            const double tt = static_cast<double>(k) / samples_per_edge;
+                            const cv::Vec3d Pw =
+                                (1.0 - tt) * corners_w[e.first] + tt * corners_w[e.second];
+                            Proj pr = project_world_to_uv(Pw);
+                            if (!pr.ok) {
+                                continue;
+                            }
+                            const double uk = cu_ + f_ * pr.phi_raw;
+                            const double vk = pr.v;
+                            if (!(0.0 <= uk && uk < W && 0.0 <= vk && vk < H)) {
+                                continue;
+                            }
+                            bx0 = std::min(bx0, static_cast<int>(std::llround(uk)));
+                            bx1 = std::max(bx1, static_cast<int>(std::llround(uk)));
+                            by0 = std::min(by0, static_cast<int>(std::llround(vk)));
+                            by1 = std::max(by1, static_cast<int>(std::llround(vk)));
+                        }
+                    }
+                    if (bx1 >= bx0 && by1 >= by0) {
+                        u = 0.5 * (bx0 + bx1);
+                        v = std::min(H - 1.0, static_cast<double>(by1) + 4.0);
+                        anchor_ok = true;
+                    }
+                }
+
+                if (anchor_ok) {
                     cv::Point pb(
                         static_cast<int>(std::llround(u)),
                         static_cast<int>(std::llround(v))
@@ -2179,41 +2237,57 @@ public:
                         x0 = std::min(x0, std::max(0, W - 1 - bw));
                         y0 = std::min(y0, std::max(0, H - 1 - bh));
 
-                        // 多目标时避免文字框互相叠加：围绕锚点网格搜索最近的空位
-                        auto rect_free = [&](int ax, int ay) {
+                        // 文字框落位：
+                        //   1) 优先避开所有 3D 线框（wireframe_avoid）和已放置的文字框；
+                        //   2) 找不到时退而求其次：只避开已放置的文字框（文字之间不互相叠加）。
+                        auto rect_free = [&](int ax, int ay, bool avoid_wireframe) {
                             if (ax < 0 || ay < 0 || ax + bw > W - 1 || ay + bh > H - 1) {
                                 return false;
                             }
-                            if (!label_rects) {
-                                return true;
-                            }
                             const cv::Rect cand(ax, ay, bw, bh);
-                            for (const auto& r : *label_rects) {
-                                if ((cand & r).area() > 0) {
-                                    return false;
+                            if (label_rects) {
+                                for (const auto& r : *label_rects) {
+                                    if ((cand & r).area() > 0) {
+                                        return false;
+                                    }
+                                }
+                            }
+                            if (avoid_wireframe && wireframe_avoid) {
+                                for (const auto& r : *wireframe_avoid) {
+                                    if ((cand & r).area() > 0) {
+                                        return false;
+                                    }
                                 }
                             }
                             return true;
                         };
-                        if (label_rects && !rect_free(x0, y0)) {
-                            const int step_x = bw + 4;
-                            const int step_y = bh + 4;
-                            bool placed = false;
-                            for (int ring = 1; ring <= 10 && !placed; ++ring) {
-                                for (int dy = -ring; dy <= ring && !placed; ++dy) {
-                                    for (int dx = -ring; dx <= ring && !placed; ++dx) {
+                        auto search_slot = [&](bool avoid_wireframe) {
+                            if (rect_free(x0, y0, avoid_wireframe)) {
+                                return true;
+                            }
+                            const int step_x = std::max(16, bw / 2);
+                            const int step_y = std::max(12, bh / 2);
+                            for (int ring = 1; ring <= 12; ++ring) {
+                                for (int dy = -ring; dy <= ring; ++dy) {
+                                    for (int dx = -ring; dx <= ring; ++dx) {
                                         if (std::max(std::abs(dx), std::abs(dy)) != ring) {
                                             continue;
                                         }
                                         const int cand_x = x0 + dx * step_x;
                                         const int cand_y = y0 + dy * step_y;
-                                        if (rect_free(cand_x, cand_y)) {
+                                        if (rect_free(cand_x, cand_y, avoid_wireframe)) {
                                             x0 = cand_x;
                                             y0 = cand_y;
-                                            placed = true;
+                                            return true;
                                         }
                                     }
                                 }
+                            }
+                            return false;
+                        };
+                        if (label_rects || wireframe_avoid) {
+                            if (!search_slot(true)) {
+                                search_slot(false);
                             }
                         }
                         if (label_rects) {
@@ -2270,7 +2344,8 @@ public:
                                 const std::vector<std::string>* labels = nullptr,
                                 int samples_per_edge = 8,
                                 const std::unordered_map<int, cv::Scalar>* class_colors = nullptr,
-                                bool show_info = false) const {
+                                bool show_info = false,
+                                const cv::Mat* avoid_cuboids = nullptr) const {
         if (cuboids.empty()) {
             return cyl_img.clone();
         }
@@ -2283,6 +2358,27 @@ public:
         // 记录已占用的文字框，避免多目标的文字框互相叠加
         std::vector<cv::Rect> label_rects;
         label_rects.reserve(static_cast<size_t>(N));
+        // 所有线框的 2D 包围盒：贴文字时避开，避免黑底文字框遮挡检测框
+        std::vector<cv::Rect> wireframe_rects;
+        wireframe_rects.reserve(static_cast<size_t>(N));
+
+        // 额外需要避让的 3D 框（例如叠加图里的“原始解算”框）：只算包围盒，不绘制
+        if (avoid_cuboids && !avoid_cuboids->empty() &&
+            avoid_cuboids->type() == CV_32F && avoid_cuboids->cols == 9) {
+            cv::Mat scratch(img.rows, img.cols, CV_8UC3);
+            for (int i = 0; i < avoid_cuboids->rows; ++i) {
+                const float* row = avoid_cuboids->ptr<float>(i);
+                std::array<double, 9> box{};
+                for (int j = 0; j < 9; ++j) {
+                    box[j] = static_cast<double>(row[j]);
+                }
+                draw_3dbox_on_cyl_inplace(
+                    scratch, box, thickness, nullptr, false, samples_per_edge, nullptr,
+                    nullptr, /*draw_wireframe=*/true, /*draw_text=*/false,
+                    nullptr, &wireframe_rects
+                );
+            }
+        }
 
         // 第一遍：先画完所有线框，避免后画的线框盖住先画的文字
         for (int i = 0; i < N; ++i) {
@@ -2293,10 +2389,11 @@ public:
             }
             draw_3dbox_on_cyl_inplace(
                 img, box, thickness, nullptr, false, samples_per_edge, class_colors,
-                nullptr, /*draw_wireframe=*/true, /*draw_text=*/false
+                nullptr, /*draw_wireframe=*/true, /*draw_text=*/false,
+                nullptr, &wireframe_rects
             );
         }
-        // 第二遍：再统一画文字，文字在最上层，且互相不重叠
+        // 第二遍：再统一画文字，文字在最上层，避开线框且互相不重叠
         for (int i = 0; i < N; ++i) {
             const float* row = cuboids.ptr<float>(i);
             std::array<double, 9> box{};
@@ -2309,7 +2406,8 @@ public:
             }
             draw_3dbox_on_cyl_inplace(
                 img, box, thickness, lab, show_info, samples_per_edge, class_colors,
-                &label_rects, /*draw_wireframe=*/false, /*draw_text=*/true
+                &label_rects, /*draw_wireframe=*/false, /*draw_text=*/true,
+                &wireframe_rects, nullptr
             );
         }
         return img;

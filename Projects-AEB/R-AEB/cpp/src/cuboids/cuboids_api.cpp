@@ -78,7 +78,8 @@ cv::Mat cuboids_VisCuboids(
     const std::vector<std::string>* labels,
     bool show_info,
     int thickness,
-    const std::unordered_map<int, cv::Scalar>* class_colors
+    const std::unordered_map<int, cv::Scalar>* class_colors,
+    const cv::Mat* avoid_cuboids
 ) {
     if (!g_3dest_raeb) {
         throw std::runtime_error("Cyl3DBoxEstimator 未初始化：请先调用 cuboids_InitRAEB(...)");
@@ -91,7 +92,8 @@ cv::Mat cuboids_VisCuboids(
         labels,
         8,
         class_colors,
-        show_info
+        show_info,
+        avoid_cuboids
     );
 
     return vis_img_3d;

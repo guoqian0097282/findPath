@@ -44,8 +44,8 @@ static const std::string kConfigPath = "/home/gq/guoqian/Projects-AEB/M310/confi
 static const std::string kModelPath = "/home/gq/guoqian/Projects-AEB/R-AEB/assets/RAEB/TI_lyl.onnx";
 
 // 修改为文件夹路径
-static const fs::path k3dImageDir = "/home/gq/guoqian/Projects-AEB/test/20261221/ori";    //R-AEB/python/undis/out";
-static const fs::path k3dDetectionDir = "/home/gq/guoqian/Projects-AEB/test/20261221/3d";
+static const fs::path k3dImageDir = "/home/gq/guoqian/Projects-AEB/test/20261216/1/ori";    //R-AEB/python/undis/out";
+static const fs::path k3dDetectionDir = "/home/gq/guoqian/Projects-AEB/test/20261216/1/3d";
 static const fs::path k3dOutputDir = "./vis/";
 
 static const std::string kVis3dImagePrefix = "raeb_vis_3d_";
@@ -987,7 +987,7 @@ static int batch_process_3d_cases()
                 std::snprintf(buf, sizeof(buf), "id=%d st=%d vx=%.2f vy=%.2f", tid, tstate, vx, vy);
                 labels.emplace_back(buf);
             }
-            vis_3d = cuboids_VisCuboids(vis_3d, tracked_cuboids, &labels, true, 2);
+            vis_3d = cuboids_VisCuboids(vis_3d, tracked_cuboids, &labels, true, 2, nullptr, &cuboids);
         }
         if (!cv::imwrite(output_3d_path.string(), vis_3d))
         {

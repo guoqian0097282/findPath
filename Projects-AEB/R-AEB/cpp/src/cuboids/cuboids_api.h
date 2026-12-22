@@ -76,5 +76,6 @@ cv::Mat cuboids_VisCuboids(
     const std::vector<std::string>* labels = nullptr,
     bool show_info = false,
     int thickness = 1,
-    const std::unordered_map<int, cv::Scalar>* class_colors = nullptr
+    const std::unordered_map<int, cv::Scalar>* class_colors = nullptr,
+    const cv::Mat* avoid_cuboids = nullptr
 );
