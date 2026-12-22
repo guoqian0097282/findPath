@@ -69,6 +69,10 @@ struct CuboidTrack {
     int hits = 0;
     int consecutive_hits = 0;
 
+    // 朝向角滤波状态（避免遮挡/抖动导致的逐帧跳变与 ±π 翻转）
+    double angle_filtered = 0.0;
+    bool angle_valid = false;
+
     int age() const {
         return frame_id - start_frame + 1;
     }
@@ -126,7 +130,11 @@ public:
         float turn_recover_pos_blend_smooth = 0.25f,
         float turn_recover_comp_boost = 1.50f,
         float turn_recover_min_speed = 0.25f,
-        int turn_recover_comp_freeze = 3
+        int turn_recover_comp_freeze = 3,
+        float angle_smooth_alpha = 0.30f,
+        float angle_jump_gate_rad = 1.0f,
+        float angle_jump_alpha = 0.08f,
+        float angle_max_step_rad = 0.35f
     );
 
     void reset();
@@ -147,6 +155,7 @@ private:
     static cv::Mat sanitize_cuboids(const cv::Mat& cuboids);
     static std::vector<char> det_valid_mask(const cv::Mat& cuboids);
     static int cls_to_int(float v);
+    static double wrap_angle_pi(double a);
 
     void init_kf_state(double px, double py, cv::Matx<double, 4, 1>& x, cv::Matx<double, 4, 4>& P) const;
     void kf_predict(
@@ -212,6 +221,7 @@ private:
 
     TrackPtr activate(const cv::Vec<float, 9>& det, int det_idx, std::int64_t timestamp);
     void update_track(const TrackPtr& trk, const cv::Vec<float, 9>& det, int det_idx, std::int64_t timestamp, int state) const;
+    double filter_angle(const TrackPtr& trk, double meas_angle, double dt) const;
     void predict_track_without_measure(const TrackPtr& trk, std::int64_t timestamp) const;
 
     static std::vector<TrackPtr> joint_tracks(const std::vector<TrackPtr>& a, const std::vector<TrackPtr>& b);
@@ -298,6 +308,12 @@ private:
     double turn_recover_min_speed_ = 0.25;
     int turn_recover_comp_freeze_ = 3;
 
+    // 朝向角滤波参数
+    double angle_smooth_alpha_ = 0.30;
+    double angle_jump_gate_rad_ = 1.0;
+    double angle_jump_alpha_ = 0.08;
+    double angle_max_step_rad_ = 0.35;
+
     int mode_id_ego_ = 0;
     int mode_id_world_ = 1;
 
@@ -352,7 +368,11 @@ inline CuboidTracker::CuboidTracker(
     float turn_recover_pos_blend_smooth,
     float turn_recover_comp_boost,
     float turn_recover_min_speed,
-    int turn_recover_comp_freeze
+    int turn_recover_comp_freeze,
+    float angle_smooth_alpha,
+    float angle_jump_gate_rad,
+    float angle_jump_alpha,
+    float angle_max_step_rad
 ) {
     track_high_thresh_ = track_high_thresh;
     track_low_thresh_ = track_low_thresh;
@@ -412,6 +432,11 @@ inline CuboidTracker::CuboidTracker(
     turn_recover_comp_boost_ = std::max(0.0, static_cast<double>(turn_recover_comp_boost));
     turn_recover_min_speed_ = std::max(0.0, static_cast<double>(turn_recover_min_speed));
     turn_recover_comp_freeze_ = std::max(0, turn_recover_comp_freeze);
+
+    angle_smooth_alpha_ = clip(static_cast<double>(angle_smooth_alpha), 0.0, 1.0);
+    angle_jump_gate_rad_ = std::max(1e-3, static_cast<double>(angle_jump_gate_rad));
+    angle_jump_alpha_ = clip(static_cast<double>(angle_jump_alpha), 0.0, 1.0);
+    angle_max_step_rad_ = std::max(1e-3, static_cast<double>(angle_max_step_rad));
 
     reset();
 }
@@ -507,6 +532,68 @@ inline std::vector<char> CuboidTracker::det_valid_mask(const cv::Mat& cuboids) {
 
 inline int CuboidTracker::cls_to_int(float v) {
     return static_cast<int>(std::lround(static_cast<double>(v)));
+}
+
+inline double CuboidTracker::wrap_angle_pi(double a) {
+    static constexpr double kPi = 3.14159265358979323846;
+    if (!std::isfinite(a)) {
+        return 0.0;
+    }
+    a = std::fmod(a + kPi, 2.0 * kPi);
+    if (a < 0.0) {
+        a += 2.0 * kPi;
+    }
+    return a - kPi;
+}
+
+// 朝向角滤波：
+//  1) 用最短弧差（wrap 到 [-π, π]）做环形指数平滑，天然规避 +π/-π 边界跳变；
+//  2) 非行人（长方体，前后 180° 等价）先把测量角折叠到与当前朝向最近的等价分支，
+//     抑制 ±180° 翻转；
+//  3) 超过 angle_jump_gate_rad 的大跳变视为遮挡/抖动，改用很小的权重缓慢跟随；
+//  4) 单帧变化量按 dt 归一化后限幅（angle_max_step_rad），保证输出连续。
+inline double CuboidTracker::filter_angle(
+    const TrackPtr& trk,
+    double meas_angle,
+    double dt
+) const {
+    static constexpr double kPi = 3.14159265358979323846;
+
+    const double prev = trk->angle_filtered;
+    if (!std::isfinite(meas_angle)) {
+        return trk->angle_valid ? prev : 0.0;
+    }
+
+    double meas = wrap_angle_pi(meas_angle);
+    if (!trk->angle_valid) {
+        trk->angle_valid = true;
+        trk->angle_filtered = meas;
+        return trk->angle_filtered;
+    }
+
+    const int cid = cls_to_int(trk->cuboid[7]);
+    if (cid != 0) {
+        // 长方体朝向有 π 歧义：取与当前滤波角更接近的等价分支
+        const double flipped = wrap_angle_pi(meas + kPi);
+        if (std::abs(wrap_angle_pi(flipped - prev)) <
+            std::abs(wrap_angle_pi(meas - prev))) {
+            meas = flipped;
+        }
+    }
+
+    double delta = wrap_angle_pi(meas - prev);
+    const bool big_jump = std::abs(delta) > angle_jump_gate_rad_;
+
+    // 单帧最大变化量（默认按 30fps 归一化，帧间隔越长允许变化越大）
+    const double dt_norm = (std::isfinite(dt) && dt > 1e-3)
+        ? std::min(std::max(dt / (1.0 / 30.0), 0.5), 2.0)
+        : 1.0;
+    const double max_step = angle_max_step_rad_ * dt_norm;
+    delta = clip(delta, -max_step, max_step);
+
+    const double alpha = big_jump ? angle_jump_alpha_ : angle_smooth_alpha_;
+    trk->angle_filtered = wrap_angle_pi(prev + alpha * delta);
+    return trk->angle_filtered;
 }
 
 inline void CuboidTracker::init_kf_state(
@@ -988,6 +1075,9 @@ inline CuboidTracker::TrackPtr CuboidTracker::activate(const cv::Vec<float, 9>& 
     trk->track_id = next_id();
     trk->cuboid = det;
     trk->state = TRACK_NEW;
+    trk->angle_filtered = wrap_angle_pi(static_cast<double>(det[8]));
+    trk->angle_valid = std::isfinite(static_cast<double>(det[8]));
+    trk->cuboid[8] = static_cast<float>(trk->angle_filtered);
     trk->start_frame = frame_id_;
     trk->frame_id = frame_id_;
     trk->idx = det_idx;
@@ -1129,6 +1219,8 @@ inline void CuboidTracker::update_track(
     trk->cuboid = det;
     trk->cuboid[0] = static_cast<float>(fx);
     trk->cuboid[1] = static_cast<float>(fy);
+    // 朝向角做环形平滑 + 限幅，避免遮挡/抖动导致的逐帧跳变与 ±180° 翻转
+    trk->cuboid[8] = static_cast<float>(filter_angle(trk, static_cast<double>(det[8]), dt));
     trk->idx = det_idx;
     trk->state = state;
     trk->frame_id = frame_id_;

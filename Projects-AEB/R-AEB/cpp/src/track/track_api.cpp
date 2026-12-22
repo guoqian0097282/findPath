@@ -57,7 +57,11 @@ void cuboid_tracker_Init(
     float turn_recover_pos_blend_smooth,
     float turn_recover_comp_boost,
     float turn_recover_min_speed,
-    int turn_recover_comp_freeze
+    int turn_recover_comp_freeze,
+    float angle_smooth_alpha,
+    float angle_jump_gate_rad,
+    float angle_jump_alpha,
+    float angle_max_step_rad
 ) {
     g_cuboid_tracker = std::make_unique<cuboid_tracker_impl::CuboidTracker>(
         track_high_thresh,
@@ -107,7 +111,11 @@ void cuboid_tracker_Init(
         turn_recover_pos_blend_smooth,
         turn_recover_comp_boost,
         turn_recover_min_speed,
-        turn_recover_comp_freeze
+        turn_recover_comp_freeze,
+        angle_smooth_alpha,
+        angle_jump_gate_rad,
+        angle_jump_alpha,
+        angle_max_step_rad
     );
 }
 

@@ -6,6 +6,7 @@
 #include <any>
 #include <chrono>
 #include <cctype>
+#include <cstdio>
 #include <cstdlib>
 #include <cstdint>
 #include <cstring>
@@ -43,12 +44,19 @@ static const std::string kConfigPath = "/home/gq/guoqian/Projects-AEB/M310/confi
 static const std::string kModelPath = "/home/gq/guoqian/Projects-AEB/R-AEB/assets/RAEB/TI_lyl.onnx";
 
 // 修改为文件夹路径
-static const fs::path k3dImageDir = "/home/gq/guoqian/Projects-AEB/test/20261216/6/ori";    //R-AEB/python/undis/out";
-static const fs::path k3dDetectionDir = "/home/gq/guoqian/Projects-AEB/test/20261216/6/3d";
+static const fs::path k3dImageDir = "/home/gq/guoqian/Projects-AEB/test/20261221/ori";    //R-AEB/python/undis/out";
+static const fs::path k3dDetectionDir = "/home/gq/guoqian/Projects-AEB/test/20261221/3d";
 static const fs::path k3dOutputDir = "./vis/";
 
 static const std::string kVis3dImagePrefix = "raeb_vis_3d_";
 static const std::string kVis3dOriPrefix = "raeb_vis_ori3d_";
+// 叠加图里：原始解算（未跟踪）统一用灰色细线，跟踪输出用彩色粗线 + 文本
+static const std::unordered_map<int, cv::Scalar> kRawCuboidColors = {
+    {0, cv::Scalar(160, 160, 160)}, {1, cv::Scalar(160, 160, 160)},
+    {2, cv::Scalar(160, 160, 160)}, {3, cv::Scalar(160, 160, 160)},
+    {4, cv::Scalar(160, 160, 160)}, {5, cv::Scalar(160, 160, 160)},
+    {6, cv::Scalar(160, 160, 160)}, {7, cv::Scalar(160, 160, 160)}
+};
 double timestamp = 0;
 struct TrackVelocityPoint
 {
@@ -893,13 +901,6 @@ static int batch_process_3d_cases()
         const double grounding_z = 0.0;
         const cv::Mat cuboids = cuboids_ProcRAEB3D(detections, grounding_z);
 
-        // 绘制3D结果
-        const cv::Mat output = cuboids_VisCuboids(image, cuboids, nullptr, true);
-        if (!cv::imwrite(output_3d_path.string(), output))
-        {
-            LOG_ERROR("  Failed to save 3D result: %s", output_3d_path.string().c_str());
-        }
-
         // Tracker: 该模块在原设计中为单线程 StageB 使用；最小化锁范围以降低争用
         cv::Mat track_info;
         cv::Mat tracked_cuboids_raw;
@@ -965,6 +966,32 @@ static int batch_process_3d_cases()
                 pos_pt.vy = g_track_cuboids.at<float>(r, 1);
                 tracks_position[orig_track_id].push_back(pos_pt);
             }
+        }
+
+        // 绘制3D结果（叠加同一张图）：
+        //   灰色细线        = cuboids_ProcRAEB3D 原始解算（未跟踪）
+        //   彩色粗线 + 文本 = tracker 最终输出 tracked_cuboids（x/y/z/th、cls/conf）
+        //                     文本第二行给出 track id/状态与 X/Y 速度（tracked_cuboids_vel[2],[3]）
+        cv::Mat vis_3d = cuboids_VisCuboids(image, cuboids, nullptr, false, 1, &kRawCuboidColors);
+        if (!tracked_cuboids.empty())
+        {
+            std::vector<std::string> labels;
+            labels.reserve(static_cast<size_t>(tracked_cuboids.rows));
+            for (int r = 0; r < tracked_cuboids.rows; ++r)
+            {
+                const int tid = track_info.at<int>(r, 0);
+                const int tstate = track_info.at<int>(r, 1);
+                const float vx = tracked_cuboids_vel.at<float>(r, 2);
+                const float vy = tracked_cuboids_vel.at<float>(r, 3);
+                char buf[128];
+                std::snprintf(buf, sizeof(buf), "id=%d st=%d vx=%.2f vy=%.2f", tid, tstate, vx, vy);
+                labels.emplace_back(buf);
+            }
+            vis_3d = cuboids_VisCuboids(vis_3d, tracked_cuboids, &labels, true, 2);
+        }
+        if (!cv::imwrite(output_3d_path.string(), vis_3d))
+        {
+            LOG_ERROR("  Failed to save 3D result: %s", output_3d_path.string().c_str());
         }
 
         ++success_count;

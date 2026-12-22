@@ -1889,7 +1889,10 @@ public:
                                    const std::string* label = nullptr,
                                    bool show_info = false,
                                    int samples_per_edge = 8,
-                                   const std::unordered_map<int, cv::Scalar>* class_colors = nullptr) const {
+                                   const std::unordered_map<int, cv::Scalar>* class_colors = nullptr,
+                                   std::vector<cv::Rect>* label_rects = nullptr,
+                                   bool draw_wireframe = true,
+                                   bool draw_text = true) const {
         CV_Assert(samples_per_edge >= 1);
         const int H = img.rows;
         const int W = img.cols;
@@ -2050,19 +2053,7 @@ public:
             }
         };
 
-        // 1) 12 条边
-        const std::array<std::pair<int, int>, 12> edges = {
-            {
-                {0, 1}, {1, 2}, {2, 3}, {3, 0},
-                {4, 5}, {5, 6}, {6, 7}, {7, 4},
-                {0, 4}, {1, 5}, {2, 6}, {3, 7}
-            }
-        };
-        for (auto e : edges) {
-            draw_segment_world(corners_w[e.first], corners_w[e.second]);
-        }
-
-        // 2) 朝向线：底面中心 → 最“朝前”的底边中心（沿 box 自身 x 轴）
+        // 底面中心（线框朝向线与文字标签的锚点）
         const int bi[4] = {4, 5, 6, 7};
         cv::Vec3d bottom_center(0, 0, 0);
         for (int k = 0; k < 4; ++k) {
@@ -2070,24 +2061,59 @@ public:
         }
         bottom_center *= 0.25;
 
-        cv::Vec3d forward_w = Rz * cv::Vec3d(1.0, 0.0, 0.0);
-        const std::array<std::pair<int, int>, 4> bedges = {
-            {
-                {4, 5}, {5, 6}, {6, 7}, {7, 4}
+        if (draw_wireframe) {
+            // 1) 12 条边
+            const std::array<std::pair<int, int>, 12> edges = {
+                {
+                    {0, 1}, {1, 2}, {2, 3}, {3, 0},
+                    {4, 5}, {5, 6}, {6, 7}, {7, 4},
+                    {0, 4}, {1, 5}, {2, 6}, {3, 7}
+                }
+            };
+            for (auto e : edges) {
+                draw_segment_world(corners_w[e.first], corners_w[e.second]);
             }
-        };
 
-        double best_score = -1e18;
-        cv::Vec3d best_center(0, 0, 0);
-        for (auto e : bedges) {
-            cv::Vec3d cedge = 0.5 * (corners_w[e.first] + corners_w[e.second]);
-            double sc = (cedge - bottom_center).dot(forward_w);
-            if (sc > best_score) {
-                best_score = sc;
-                best_center = cedge;
+            // 2) 朝向线：底面中心 → 最“朝前”的底边中心（沿 box 自身 x 轴）
+            cv::Vec3d forward_w = Rz * cv::Vec3d(1.0, 0.0, 0.0);
+            const std::array<std::pair<int, int>, 4> bedges = {
+                {
+                    {4, 5}, {5, 6}, {6, 7}, {7, 4}
+                }
+            };
+
+            double best_score = -1e18;
+            cv::Vec3d best_center(0, 0, 0);
+            for (auto e : bedges) {
+                cv::Vec3d cedge = 0.5 * (corners_w[e.first] + corners_w[e.second]);
+                double sc = (cedge - bottom_center).dot(forward_w);
+                if (sc > best_score) {
+                    best_score = sc;
+                    best_center = cedge;
+                }
+            }
+            draw_segment_world(bottom_center, best_center);
+
+            // 底面中心标记点（画在文字之前，避免压住文字）
+            Proj prb0 = project_world_to_uv(bottom_center);
+            if (prb0.ok) {
+                std::optional<double> prev_phi_unw0;
+                double phi_unw0 = unwrap(prev_phi_unw0, prb0.phi_raw);
+                double u0 = cu_ + f_ * phi_unw0;
+                double v0 = prb0.v;
+                if (0.0 <= u0 && u0 < W && 0.0 <= v0 && v0 < H) {
+                    cv::Point pb0(
+                        static_cast<int>(std::llround(u0)),
+                        static_cast<int>(std::llround(v0))
+                    );
+                    cv::circle(img, pb0, 3, color, -1, cv::LINE_AA);
+                }
             }
         }
-        draw_segment_world(bottom_center, best_center);
+
+        if (!draw_text) {
+            return;
+        }
 
         // 3) 标签：在底面中心绘制 xyz/cls/conf/自定义 label
         if (show_info || label) {
@@ -2103,13 +2129,12 @@ public:
                         static_cast<int>(std::llround(u)),
                         static_cast<int>(std::llround(v))
                     );
-                    cv::circle(img, pb, 3, color, -1, cv::LINE_AA);
 
                     std::vector<std::string> lines;
                     if (show_info) {
-                        char b1[96], b2[64];
+                        char b1[128], b2[64];
                         std::snprintf(b1, sizeof(b1),
-                                      "x=%.2f, y=%.2f, z=%.2f", cx, cy, cz);
+                                      "x=%.2f, y=%.2f, z=%.2f, th=%.2f", cx, cy, cz, theta);
                         std::snprintf(b2, sizeof(b2),
                                       "cls=%d, conf=%.2f", cls, conf);
                         lines.emplace_back(b1);
@@ -2146,10 +2171,57 @@ public:
                         }
 
                         const int pad = 6;
+                        const int bw = tw + 2 * pad;
+                        const int bh = th_sum + 2 * pad;
                         int x0 = std::max(0, pb.x + 6);
-                        int y0 = std::max(0, pb.y - th_sum - pad);
-                        int x1 = std::min(W - 1, x0 + tw + 2 * pad);
-                        int y1 = std::min(H - 1, y0 + th_sum + 2 * pad);
+                        int y0 = std::max(0, pb.y - bh);
+                        // 文本变长（th/速度等）时避免超出画面被裁掉
+                        x0 = std::min(x0, std::max(0, W - 1 - bw));
+                        y0 = std::min(y0, std::max(0, H - 1 - bh));
+
+                        // 多目标时避免文字框互相叠加：围绕锚点网格搜索最近的空位
+                        auto rect_free = [&](int ax, int ay) {
+                            if (ax < 0 || ay < 0 || ax + bw > W - 1 || ay + bh > H - 1) {
+                                return false;
+                            }
+                            if (!label_rects) {
+                                return true;
+                            }
+                            const cv::Rect cand(ax, ay, bw, bh);
+                            for (const auto& r : *label_rects) {
+                                if ((cand & r).area() > 0) {
+                                    return false;
+                                }
+                            }
+                            return true;
+                        };
+                        if (label_rects && !rect_free(x0, y0)) {
+                            const int step_x = bw + 4;
+                            const int step_y = bh + 4;
+                            bool placed = false;
+                            for (int ring = 1; ring <= 10 && !placed; ++ring) {
+                                for (int dy = -ring; dy <= ring && !placed; ++dy) {
+                                    for (int dx = -ring; dx <= ring && !placed; ++dx) {
+                                        if (std::max(std::abs(dx), std::abs(dy)) != ring) {
+                                            continue;
+                                        }
+                                        const int cand_x = x0 + dx * step_x;
+                                        const int cand_y = y0 + dy * step_y;
+                                        if (rect_free(cand_x, cand_y)) {
+                                            x0 = cand_x;
+                                            y0 = cand_y;
+                                            placed = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (label_rects) {
+                            label_rects->emplace_back(x0, y0, bw, bh);
+                        }
+
+                        int x1 = std::min(W - 1, x0 + bw);
+                        int y1 = std::min(H - 1, y0 + bh);
 
                         cv::rectangle(img, {x0, y0}, {x1, y1},
                                       cv::Scalar(0, 0, 0), cv::FILLED);
@@ -2208,7 +2280,23 @@ public:
 
         cv::Mat img = cyl_img.clone();
         const int N = cuboids.rows;
+        // 记录已占用的文字框，避免多目标的文字框互相叠加
+        std::vector<cv::Rect> label_rects;
+        label_rects.reserve(static_cast<size_t>(N));
 
+        // 第一遍：先画完所有线框，避免后画的线框盖住先画的文字
+        for (int i = 0; i < N; ++i) {
+            const float* row = cuboids.ptr<float>(i);
+            std::array<double, 9> box{};
+            for (int j = 0; j < 9; ++j) {
+                box[j] = static_cast<double>(row[j]);
+            }
+            draw_3dbox_on_cyl_inplace(
+                img, box, thickness, nullptr, false, samples_per_edge, class_colors,
+                nullptr, /*draw_wireframe=*/true, /*draw_text=*/false
+            );
+        }
+        // 第二遍：再统一画文字，文字在最上层，且互相不重叠
         for (int i = 0; i < N; ++i) {
             const float* row = cuboids.ptr<float>(i);
             std::array<double, 9> box{};
@@ -2220,7 +2308,8 @@ public:
                 lab = &labels->at(i);
             }
             draw_3dbox_on_cyl_inplace(
-                img, box, thickness, lab, show_info, samples_per_edge, class_colors
+                img, box, thickness, lab, show_info, samples_per_edge, class_colors,
+                &label_rects, /*draw_wireframe=*/false, /*draw_text=*/true
             );
         }
         return img;

@@ -3,6 +3,7 @@
 #include <opencv2/core.hpp>
 #include <nlohmann/json.hpp>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 /**
@@ -73,5 +74,7 @@ cv::Mat cuboids_VisCuboids(
     const cv::Mat& cyl_img_ori,
     const cv::Mat& cuboids,
     const std::vector<std::string>* labels = nullptr,
-    bool show_info = false
+    bool show_info = false,
+    int thickness = 1,
+    const std::unordered_map<int, cv::Scalar>* class_colors = nullptr
 );

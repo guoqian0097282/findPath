@@ -54,7 +54,11 @@ void cuboid_tracker_Init(
     float turn_recover_pos_blend_smooth = 0.25f,
     float turn_recover_comp_boost = 1.50f,
     float turn_recover_min_speed = 0.25f,
-    int turn_recover_comp_freeze = 3
+    int turn_recover_comp_freeze = 3,
+    float angle_smooth_alpha = 0.30f,
+    float angle_jump_gate_rad = 1.0f,
+    float angle_jump_alpha = 0.08f,
+    float angle_max_step_rad = 0.35f
 );
 
 std::tuple<cv::Mat, cv::Mat> cuboid_tracker_Track(
