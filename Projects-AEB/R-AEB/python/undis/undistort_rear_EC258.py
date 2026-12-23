@@ -82,8 +82,8 @@ CALIB: dict[str, Any] = {
 
     "image_width": 1280,
     "image_height": 960,
-    "focal_u": 316.9 / SCALE_1,
-    "focal_v": 316.9 / SCALE_1,
+    "focal_u": 316.89999389648438 / SCALE_1,
+    "focal_v": 316.89999389648438 / SCALE_1,
     "center_u": 640.0 / SCALE_1,
     "center_v": 480.0 / SCALE_1,
     "fisheye_distort": [0.11604505263028428, -0.030114323640612166, 0.009351238376408496, -0.001846663863344212],
