@@ -49,6 +49,7 @@ struct CuboidTrack {
 
     double last_meas_x = 0.0;
     double last_meas_y = 0.0;
+    std::int64_t last_meas_timestamp = 0;   // 上一次“真正有观测”的时间戳
     bool last_meas_valid = false;
     double last_innovation = 0.0;
     double meas_vx = 0.0;
@@ -134,7 +135,8 @@ public:
         float angle_smooth_alpha = 0.30f,
         float angle_jump_gate_rad = 1.0f,
         float angle_jump_alpha = 0.08f,
-        float angle_max_step_rad = 0.35f
+        float angle_max_step_rad = 0.35f,
+        int long_lost_reset_frames = 5
     );
 
     void reset();
@@ -314,6 +316,10 @@ private:
     double angle_jump_alpha_ = 0.08;
     double angle_max_step_rad_ = 0.35;
 
+    // 丢失超过该帧数后重新匹配：按新观测重置位置/协方差（速度沿用丢失前估计），
+    // 避免跨多帧的新息灌进速度造成虚高的 X/Y 速度，同时不产生速度滞后
+    int long_lost_reset_frames_ = 5;
+
     int mode_id_ego_ = 0;
     int mode_id_world_ = 1;
 
@@ -372,7 +378,8 @@ inline CuboidTracker::CuboidTracker(
     float angle_smooth_alpha,
     float angle_jump_gate_rad,
     float angle_jump_alpha,
-    float angle_max_step_rad
+    float angle_max_step_rad,
+    int long_lost_reset_frames
 ) {
     track_high_thresh_ = track_high_thresh;
     track_low_thresh_ = track_low_thresh;
@@ -437,6 +444,7 @@ inline CuboidTracker::CuboidTracker(
     angle_jump_gate_rad_ = std::max(1e-3, static_cast<double>(angle_jump_gate_rad));
     angle_jump_alpha_ = clip(static_cast<double>(angle_jump_alpha), 0.0, 1.0);
     angle_max_step_rad_ = std::max(1e-3, static_cast<double>(angle_max_step_rad));
+    long_lost_reset_frames_ = std::max(1, long_lost_reset_frames);
 
     reset();
 }
@@ -1037,6 +1045,9 @@ inline cv::Mat CuboidTracker::build_cost(
             if (dist > center_gate_m) {
                 continue;
             }
+            if (trk->state == TRACK_LOST && dist > max_innovation_m_) {
+                continue;
+            }
             // Avoid binding weak detections that would be clipped by update_track.
             if (timestamp.has_value() && det[6] < track_high_thresh_ && dist > std::min(max_innovation_m_,2.0)) {
                 continue;
@@ -1085,6 +1096,7 @@ inline CuboidTracker::TrackPtr CuboidTracker::activate(const cv::Vec<float, 9>& 
     init_kf_state(static_cast<double>(det[0]), static_cast<double>(det[1]), trk->x, trk->P);
     trk->last_meas_x = det[0];
     trk->last_meas_y = det[1];
+    trk->last_meas_timestamp = timestamp;
     trk->last_meas_valid = true;
     trk->last_innovation = 0.0;
     trk->meas_vx = 0.0;
@@ -1115,6 +1127,7 @@ inline void CuboidTracker::update_track(
     cv::Matx<double, 4, 1> x_pre{};
     cv::Matx<double, 4, 4> P_pre{};
     kf_predict(trk->x, trk->P, dt, x_pre, P_pre);
+    const int missed_before = trk->missed;   // 本次匹配前已丢失的帧数
 
     if (trk->comp_freeze > 0) {
         trk->comp_freeze -= 1;
@@ -1136,9 +1149,12 @@ inline void CuboidTracker::update_track(
     bool has_meas_velocity = false;
     double vmx = 0.0;
     double vmy = 0.0;
-    if (trk->last_meas_valid && dt > min_effective_dt_sec_) {
-        vmx = (z(0, 0) - trk->last_meas_x) / dt;
-        vmy = (z(1, 0) - trk->last_meas_y) / dt;
+    // 用“距上一次真实观测”的时间差求测量速度：丢失若干帧后重新关联时，
+    // 不能用“距上一帧”的 dt（否则速度会被放大 missed 倍，出现虚高速度）。
+    const double dt_meas = compute_dt(timestamp, trk->last_meas_timestamp);
+    if (trk->last_meas_valid && dt_meas > min_effective_dt_sec_) {
+        vmx = (z(0, 0) - trk->last_meas_x) / dt_meas;
+        vmy = (z(1, 0) - trk->last_meas_y) / dt_meas;
         std::tie(vmx, vmy) = clip_vel(vmx, vmy);
         has_meas_velocity = true;
     }
@@ -1148,8 +1164,24 @@ inline void CuboidTracker::update_track(
     cv::Matx<double, 4, 1> x_post{};
     cv::Matx<double, 4, 4> P_post{};
     kf_update(x_pre, P_pre, z, x_post, P_post);
-    x_post = blend_measured_velocity(trk, x_post, z, dt, innov_used);
+    x_post = blend_measured_velocity(trk, x_post, z, dt_meas, innov_used);
     x_post = clip_speed(x_post);
+
+    // 长时间丢失后重新匹配（re-find）：位置按本次观测重置、协方差复位；
+    // 速度沿用丢失前的估计（x_pre 的速度就是丢失前的速度），
+    // 既避免跨多帧的大新息经 KF 增益灌进速度造成虚高的 X/Y 速度，
+    // 又避免匀速目标丢失几帧后速度被清零造成明显滞后。
+    if (missed_before >= long_lost_reset_frames_) {
+        x_post(0, 0) = z(0, 0);
+        x_post(1, 0) = z(1, 0);
+        x_post(2, 0) = x_pre(2, 0);
+        x_post(3, 0) = x_pre(3, 0);
+        P_post = cv::Matx<double, 4, 4>::eye();
+        P_post(0, 0) = 4.0;
+        P_post(1, 1) = 4.0;
+        P_post(2, 2) = 4.0;
+        P_post(3, 3) = 4.0;
+    }
 
     double kf_vx = x_post(2, 0);
     double kf_vy = x_post(3, 0);
@@ -1197,6 +1229,7 @@ inline void CuboidTracker::update_track(
     trk->last_timestamp = timestamp;
     trk->last_meas_x = z(0, 0);
     trk->last_meas_y = z(1, 0);
+    trk->last_meas_timestamp = timestamp;
     trk->last_meas_valid = true;
     trk->last_innovation = innov_used;
     trk->meas_vx = vmx;

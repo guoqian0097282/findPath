@@ -31,8 +31,8 @@ void cuboid_tracker_Init(
     int max_missed = 30,
     float vel_clip_mps = 8.0f,
     float max_innovation_m = 1.2f,
-    float vel_meas_blend = 0.40f,
-    float vel_meas_blend_max = 0.65f,
+    float vel_meas_blend = 0.18f,
+    float vel_meas_blend_max = 0.45f,
     float vel_meas_innov_for_max = 1.2f,
     float pos_comp_sec = 0.06f,
     float pos_comp_min_speed = 0.15f,
@@ -58,7 +58,8 @@ void cuboid_tracker_Init(
     float angle_smooth_alpha = 0.30f,
     float angle_jump_gate_rad = 1.0f,
     float angle_jump_alpha = 0.08f,
-    float angle_max_step_rad = 0.35f
+    float angle_max_step_rad = 0.35f,
+    int long_lost_reset_frames = 5
 );
 
 std::tuple<cv::Mat, cv::Mat> cuboid_tracker_Track(

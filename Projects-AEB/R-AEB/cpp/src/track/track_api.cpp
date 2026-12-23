@@ -61,7 +61,8 @@ void cuboid_tracker_Init(
     float angle_smooth_alpha,
     float angle_jump_gate_rad,
     float angle_jump_alpha,
-    float angle_max_step_rad
+    float angle_max_step_rad,
+    int long_lost_reset_frames
 ) {
     g_cuboid_tracker = std::make_unique<cuboid_tracker_impl::CuboidTracker>(
         track_high_thresh,
@@ -115,7 +116,8 @@ void cuboid_tracker_Init(
         angle_smooth_alpha,
         angle_jump_gate_rad,
         angle_jump_alpha,
-        angle_max_step_rad
+        angle_max_step_rad,
+        long_lost_reset_frames
     );
 }
 
