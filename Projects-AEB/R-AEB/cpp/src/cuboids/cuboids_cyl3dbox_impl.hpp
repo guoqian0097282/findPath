@@ -1042,16 +1042,15 @@ public:
 
             // 所有障碍物均采用动态宽度：由前后两条底边的实测距离
             // 平均得到，不再仅使用 whitelist 中的固定 width 先验。
-            const double dynamic_width = 0.5 * (
-                std::hypot(bottom[1][0] - bottom[0][0],
-                           bottom[1][1] - bottom[0][1]) +
-                std::hypot(bottom[2][0] - bottom[3][0],
-                           bottom[2][1] - bottom[3][1]));
-            const double dynamic_length = 0.5 * (
-                std::hypot(bottom[2][0] - bottom[1][0],
-                           bottom[2][1] - bottom[1][1]) +
-                std::hypot(bottom[3][0] - bottom[0][0],
-                           bottom[3][1] - bottom[0][1]));
+            auto quad_lw = [](const std::array<cv::Vec3d, 4>& q, double& l, double& w) {
+                w = 0.5 * (std::hypot(q[1][0] - q[0][0], q[1][1] - q[0][1]) +
+                           std::hypot(q[2][0] - q[3][0], q[2][1] - q[3][1]));
+                l = 0.5 * (std::hypot(q[2][0] - q[1][0], q[2][1] - q[1][1]) +
+                           std::hypot(q[3][0] - q[0][0], q[3][1] - q[0][1]));
+            };
+            double dynamic_width = 0.0;
+            double dynamic_length = 0.0;
+            quad_lw(bottom, dynamic_length, dynamic_width);
             if (!std::isfinite(dynamic_width) ||
                 !std::isfinite(dynamic_length) ||
                 dynamic_width <= 1e-4 || dynamic_length <= 1e-4) {
@@ -1067,8 +1066,107 @@ public:
                 continue;
             }
 
+            // ------------------------------------------------------------------
+            // 接地点离群修复：
+            // 单个接地点贴近地平线时，地面反演距离会急剧放大（透视对 v−v_horizon
+            // 极敏感），4 点构成的四边形严重畸变，会把长宽和中心一起带偏
+            // （如 20261208/2 第 71 帧 car：p1 只在地平线下 12.5 px → 15.6 m，
+            //  其余三点 1.3~5.7 m，算出 l=9.71、w=5.52，中心被拉向车头）。
+            // 判定：长/宽超过类别先验 1.5 倍时，用其余三点按平行四边形补齐某个
+            // 角点，取“补齐后最接近先验”的那个方案；修复后长宽/中心/朝向都用
+            // 修复后的四点计算。几何自洽的帧不会进入这里，结果逐位不变。
+            // ------------------------------------------------------------------
+            const double prior_l = size_it == id2size_.end() ? 0.0 : size_it->second[0];
+            const double prior_w = size_it == id2size_.end() ? 0.0 : size_it->second[1];
+            constexpr double kSizeCapRatio = 1.5;
+            std::array<cv::Vec3d, 4> footprint = bottom;
+            if (std::isfinite(prior_l) && std::isfinite(prior_w) &&
+                prior_l > 1e-4 && prior_w > 1e-4 &&
+                (dynamic_length > kSizeCapRatio * prior_l ||
+                 dynamic_width > kSizeCapRatio * prior_w)) {
+                double best_score = std::numeric_limits<double>::infinity();
+                std::array<cv::Vec3d, 4> best_q = bottom;
+                double best_l = dynamic_length;
+                double best_w = dynamic_width;
+                bool found = false;
+                for (int k = 0; k < 4; ++k) {
+                    std::array<cv::Vec3d, 4> q = bottom;
+                    const int opp = (k + 2) % 4;
+                    const int a = (k + 1) % 4;
+                    const int c = (k + 3) % 4;
+                    // 矩形四角满足 b_k = b_a + b_c - b_opp（对角线互相平分）
+                    q[k] = cv::Vec3d(bottom[a][0] + bottom[c][0] - bottom[opp][0],
+                                     bottom[a][1] + bottom[c][1] - bottom[opp][1],
+                                     z_world);
+                    double l = 0.0;
+                    double w = 0.0;
+                    quad_lw(q, l, w);
+                    if (!std::isfinite(l) || !std::isfinite(w) ||
+                        l <= 1e-4 || w <= 1e-4) {
+                        continue;
+                    }
+                    // 只接受修复后落到先验合理范围内的解，并按“最接近先验”排序
+                    if (l > kSizeCapRatio * prior_l || w > kSizeCapRatio * prior_w) {
+                        continue;
+                    }
+                    const double dl = l / prior_l - 1.0;
+                    const double dw = w / prior_w - 1.0;
+                    const double score = dl * dl + dw * dw;
+                    if (score < best_score) {
+                        best_score = score;
+                        best_q = q;
+                        best_l = l;
+                        best_w = w;
+                        found = true;
+                    }
+                }
+                if (found) {
+                    footprint = best_q;
+                    dynamic_length = best_l;
+                    dynamic_width = best_w;
+                }
+            }
+
+            // ------------------------------------------------------------------
+            // 近侧接地点“单点靠内”抑制：
+            // 若某个接地点已经贴到自车走廊附近（|y| < 1.0 m），且明显比其余三点
+            // 更靠近自车（|y| 比其余三点里最小的 |y| 还小 0.3 m 以上），该点会把
+            // 目标框的近侧边界拉进自车走廊，导致 AEB 误触发
+            // （如 20261208/2/3d_2 第 73 帧：p0 |y|=0.55，其余三点 ≥1.20）。
+            // 处理：把该点的 y 收到“其余三点的最小 |y|”，再重算长/宽/中心/朝向。
+            // 只作用于贴走廊的这类帧；远处目标（|y| ≥ 1.0 m）不进入。
+            // ------------------------------------------------------------------
+            {
+                double ay[4];
+                for (int k = 0; k < 4; ++k) {
+                    ay[k] = std::abs(footprint[k][1] - C_w_[1]);
+                }
+                int near_k = 0;
+                for (int k = 1; k < 4; ++k) {
+                    if (ay[k] < ay[near_k]) {
+                        near_k = k;
+                    }
+                }
+                double second = std::numeric_limits<double>::infinity();
+                for (int k = 0; k < 4; ++k) {
+                    if (k != near_k && ay[k] < second) {
+                        second = ay[k];
+                    }
+                }
+                constexpr double kNearCorridorM = 1.0;
+                constexpr double kNearPointGuardM = 0.3;
+                if (std::isfinite(second) &&
+                    ay[near_k] < kNearCorridorM &&
+                    ay[near_k] < second - kNearPointGuardM) {
+                    const double sign =
+                        (footprint[near_k][1] - C_w_[1]) >= 0.0 ? 1.0 : -1.0;
+                    footprint[near_k][1] = C_w_[1] + sign * second;
+                    quad_lw(footprint, dynamic_length, dynamic_width);
+                }
+            }
+
             cv::Vec3d bottom_center(0.0, 0.0, z_world);
-            for (const auto& p : bottom) {
+            for (const auto& p : footprint) {
                 bottom_center[0] += 0.25 * p[0];
                 bottom_center[1] += 0.25 * p[1];
             }
@@ -1083,11 +1181,11 @@ public:
                     bottom_center[0] - C_w_[0]);
             } else {
                 const cv::Vec2d front_mid(
-                    0.5 * (bottom[0][0] + bottom[1][0]),
-                    0.5 * (bottom[0][1] + bottom[1][1]));
+                    0.5 * (footprint[0][0] + footprint[1][0]),
+                    0.5 * (footprint[0][1] + footprint[1][1]));
                 const cv::Vec2d rear_mid(
-                    0.5 * (bottom[2][0] + bottom[3][0]),
-                    0.5 * (bottom[2][1] + bottom[3][1]));
+                    0.5 * (footprint[2][0] + footprint[3][0]),
+                    0.5 * (footprint[2][1] + footprint[3][1]));
                 const cv::Vec2d direction = front_mid - rear_mid;
                 if (!std::isfinite(direction[0]) ||
                     !std::isfinite(direction[1]) ||
@@ -1099,8 +1197,18 @@ public:
 
             // 人员按圆柱底面处理，长度使用宽度，避免不稳定的前后方向
             // 将人员尺寸拉成长条。
-            const double output_l = cid == 0 ? dynamic_width : dynamic_length;
-            const double output_w = dynamic_width;
+            //
+            // 尺寸兜底约束：若无法通过上面的离群修复回到合理范围，
+            // 仍超过 1.5× 类别先验则回退为先验值（只影响长/宽）。
+            auto cap_size_with_prior = [&](double v, double prior) {
+                return (std::isfinite(prior) && prior > 1e-4 && v > kSizeCapRatio * prior)
+                           ? prior
+                           : v;
+            };
+            const double sized_width = cap_size_with_prior(dynamic_width, prior_w);
+            const double sized_length = cap_size_with_prior(dynamic_length, prior_l);
+            const double output_l = cid == 0 ? sized_width : sized_length;
+            const double output_w = sized_width;
             cuboids.at<float>(i, 0) = static_cast<float>(output_center_xy[0]);
             cuboids.at<float>(i, 1) = static_cast<float>(output_center_xy[1]);
             cuboids.at<float>(i, 2) = static_cast<float>(
